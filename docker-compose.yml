@@ -1,0 +1,47 @@
+# Production: Caddy terminates HTTPS and forwards everything to the app.
+# Settings come from .env (copy .env.example first).
+name: reverse-proxy
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      BASE_DOMAIN: ${BASE_DOMAIN:?set BASE_DOMAIN in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      ADMIN_SUBDOMAIN: ${ADMIN_SUBDOMAIN:-admin}
+      JWT_SECRET: ${JWT_SECRET:-}
+      HEALTH_INTERVAL: ${HEALTH_INTERVAL:-60s}
+      LOG_KEEP: ${LOG_KEEP:-5000}
+      PUBLIC_SCHEME: https
+      TRUST_PROXY: "true" # safe: only Caddy can reach this container
+    volumes:
+      - app-data:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway # lets targets run on the Docker host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      BASE_DOMAIN: ${BASE_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  app-data:
+  caddy-data:
+  caddy-config:

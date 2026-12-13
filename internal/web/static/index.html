@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Reverse Proxy</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/theme.js"></script>
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+
+<main id="login" class="login" hidden>
+  <form id="login-form">
+    <h1>Reverse Proxy</h1>
+    <p id="login-reason">Log in to manage your apps.</p>
+    <!-- Lets password managers store the entry under a name. -->
+    <input type="text" name="username" value="admin" autocomplete="username" hidden>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <p class="error" id="login-error" role="alert"></p>
+    <button class="primary" type="submit">Log in</button>
+  </form>
+</main>
+
+<div id="dashboard" hidden>
+  <header class="top">
+    <div class="brand"><strong>Reverse Proxy</strong> <span class="mono" id="base-domain"></span></div>
+    <nav aria-label="Settings">
+      <button type="button" id="import-open">Import</button>
+      <a class="button" href="/api/export" download id="export">Export</a>
+      <button type="button" id="theme"></button>
+      <button type="button" id="logout">Log out</button>
+    </nav>
+  </header>
+
+  <main class="page">
+    <div class="page-head">
+      <h1>Apps</h1>
+      <button class="primary" type="button" id="add">Add app</button>
+    </div>
+    <p class="banner" id="offline" role="alert" hidden></p>
+    <ul id="apps" class="apps"></ul>
+    <section id="empty" class="empty" hidden>
+      <h2>No apps yet</h2>
+      <p>Add the address of a web app, pick a public address for it, and the proxy starts working right away.</p>
+      <button class="primary" type="button" id="add-first">Add your first app</button>
+    </section>
+  </main>
+</div>
+
+<dialog id="editor" class="sheet" aria-labelledby="editor-title">
+  <form id="editor-form" novalidate>
+    <header><h2 id="editor-title"></h2><button type="button" data-close>Close</button></header>
+    <div class="sheet-body">
+
+      <label for="f-name">Name</label>
+      <input id="f-name" name="name" autocomplete="off" placeholder="Coco" maxlength="100">
+
+      <label for="f-target">Target URL</label>
+      <input id="f-target" name="target_url" class="mono" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://app.coco.com" aria-describedby="h-target">
+      <p class="hint" id="h-target">Where the app lives today. Leave out any path unless the whole app sits below it.</p>
+
+      <fieldset class="modes">
+        <legend>Public address</legend>
+        <label id="mode-subdomain"><input type="radio" name="mode" value="subdomain"> Subdomain</label>
+        <label><input type="radio" name="mode" value="path"> Path</label>
+      </fieldset>
+      <div class="address mono"><span id="addr-before"></span><input id="f-slug" name="slug" aria-label="Public subdomain or path" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="coco"><span id="addr-after"></span></div>
+      <p class="hint" id="mode-hint"></p>
+
+      <label class="check"><input type="checkbox" name="require_login">
+        <span>Only let me in<small>Visitors must log in to this dashboard first. Turn off to open the app to anyone with the address.</small></span></label>
+      <label class="check"><input type="checkbox" name="enabled"><span>Turned on</span></label>
+
+      <details id="d-compat">
+        <summary>Compatibility</summary>
+        <label class="check"><input type="checkbox" name="websocket"><span>WebSockets<small>Needed for live updates in most modern apps.</small></span></label>
+        <label class="check"><input type="checkbox" name="rewrite_cookies"><span>Fix cookies<small>Moves the app's cookies to the public address, so logins stick.</small></span></label>
+        <label class="check"><input type="checkbox" name="rewrite_body"><span>Fix links in pages<small>Replaces the target's address inside HTML, CSS and JavaScript.</small></span></label>
+        <label class="check" id="strip-row"><input type="checkbox" name="strip_prefix"><span>Remove the path before forwarding<small id="strip-hint"></small></span></label>
+        <label class="check"><input type="checkbox" name="forward_headers"><span>Tell the app about the proxy<small>Sends X-Forwarded-* headers. Use it for your own apps that expect a proxy, not for SaaS tools.</small></span></label>
+        <label class="check"><input type="checkbox" name="insecure_tls"><span>Accept any certificate<small>For internal targets with a self-signed certificate. The connection can then be intercepted.</small></span></label>
+      </details>
+
+      <details id="d-headers">
+        <summary>Headers</summary>
+        <h3>Custom request headers</h3>
+        <p class="hint">Added to every request. They replace what the browser sent, for example Authorization.</p>
+        <div id="headers"></div>
+        <button type="button" id="header-add">Add header</button>
+
+        <h3 id="rq-title">Request headers from the browser</h3>
+        <select name="request_filter_mode" aria-labelledby="rq-title">
+          <option value="off">Pass all</option>
+          <option value="block">Remove these</option>
+          <option value="allow">Pass only these</option>
+        </select>
+        <textarea name="request_filter_names" class="mono" rows="3" aria-label="Request header names, one per line" placeholder="One name per line" spellcheck="false"></textarea>
+
+        <h3 id="rs-title">Response headers from the app</h3>
+        <select name="response_filter_mode" aria-labelledby="rs-title">
+          <option value="off">Pass all</option>
+          <option value="block">Remove these</option>
+          <option value="allow">Pass only these</option>
+        </select>
+        <textarea name="response_filter_names" class="mono" rows="3" aria-label="Response header names, one per line" placeholder="One name per line" spellcheck="false"></textarea>
+        <p class="hint">“Pass only these” also removes Cookie and Set-Cookie unless you list them.</p>
+      </details>
+
+      <details id="d-limits">
+        <summary>Limits and logs</summary>
+        <label for="f-timeout">Timeout in seconds</label>
+        <input id="f-timeout" name="timeout_seconds" type="number" min="1" max="3600" aria-describedby="h-timeout">
+        <p class="hint" id="h-timeout">How long the app may take to start answering. Open streams are not cut off.</p>
+        <label for="f-body">Largest upload in MB</label>
+        <input id="f-body" name="max_body_mb" type="number" min="0" aria-describedby="h-body">
+        <p class="hint" id="h-body">0 means no limit.</p>
+        <label for="f-rate">Requests per minute for each visitor</label>
+        <input id="f-rate" name="rate_limit_rpm" type="number" min="0" aria-describedby="h-rate">
+        <p class="hint" id="h-rate">0 means no limit. One page of a large app can load several hundred files.</p>
+        <label class="check"><input type="checkbox" name="access_log"><span>Keep an access log<small>Stores time, visitor IP, path and status. Query strings are never stored.</small></span></label>
+      </details>
+    </div>
+    <footer>
+      <p class="error" id="editor-error" role="alert"></p>
+      <button type="button" data-close>Cancel</button>
+      <button class="primary" type="submit" id="editor-save"></button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="logs" class="sheet wide" aria-labelledby="logs-title">
+  <header><h2 id="logs-title"></h2><span><button type="button" id="logs-refresh">Refresh</button> <button type="button" data-close>Close</button></span></header>
+  <div class="sheet-body">
+    <p id="logs-empty" class="hint" hidden></p>
+    <div class="scroll" tabindex="0" role="region" aria-labelledby="logs-title">
+      <table id="logs-table">
+        <thead><tr><th>Time</th><th>Status</th><th>Request</th><th class="num">Size</th><th class="num">Duration</th><th>Visitor</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="confirm" class="box" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="actions"><button value="no">Cancel</button><button class="danger" value="yes" id="confirm-yes"></button></div>
+  </form>
+</dialog>
+
+<dialog id="import" class="box" aria-labelledby="import-title">
+  <form id="import-form">
+    <h2 id="import-title">Import apps</h2>
+    <label for="import-file">Export file</label>
+    <input id="import-file" type="file" accept="application/json,.json" required>
+    <label class="check"><input type="radio" name="import-mode" value="merge" checked><span>Add to my apps<small>Apps with the same public address are updated.</small></span></label>
+    <label class="check"><input type="radio" name="import-mode" value="replace"><span>Replace my apps<small>Apps that are not in the file are deleted.</small></span></label>
+    <p class="error" id="import-error" role="alert"></p>
+    <div class="actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Import</button></div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

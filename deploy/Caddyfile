@@ -1,0 +1,17 @@
+{
+	email {$ACME_EMAIL}
+	on_demand_tls {
+		# The app only says yes to the dashboard and to configured apps.
+		ask http://app:8081/tls-ask
+	}
+}
+
+{$BASE_DOMAIN}, *.{$BASE_DOMAIN} {
+	tls {
+		on_demand
+	}
+	encode
+	reverse_proxy app:8080 {
+		flush_interval -1
+	}
+}

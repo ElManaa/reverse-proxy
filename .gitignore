@@ -1,0 +1,6 @@
+/data/
+.env
+/rpd
+*.exe
+*.db
+*.db-*

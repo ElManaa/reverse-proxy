@@ -1,0 +1,21 @@
+# Local try-out without a domain or HTTPS: http://admin.localhost:8080
+# Run: docker compose -f docker-compose.local.yml up --build
+name: reverse-proxy-local
+
+services:
+  app:
+    build: .
+    environment:
+      BASE_DOMAIN: localhost # browsers resolve *.localhost to this machine
+      PUBLIC_SCHEME: http
+      PUBLIC_PORT: ${PORT:-8080}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    volumes:
+      - app-data:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+
+volumes:
+  app-data:
