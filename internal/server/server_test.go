@@ -120,7 +120,7 @@ func (e *env) add(slug, target string, extra map[string]any) string {
 
 func target(t *testing.T, f http.HandlerFunc) *httptest.Server {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.UserAgent(), "health check") {
+		if strings.Contains(r.UserAgent(), "health check") || r.Header.Get("X-Rpd-Health-Check") != "" {
 			return
 		}
 		f(w, r)
@@ -187,7 +187,7 @@ func TestRequestRewriting(t *testing.T) {
 	e.do("GET", "https://coco."+base+"/a%2Fb//c?x=1;y=%zz&z", "", http.Header{
 		"Origin": {"https://coco." + base}, "Referer": {"https://coco." + base + "/inbox?q=1"},
 		"Cookie": {`sid="a b"; __Host-rpd_gate=secret; rpd_gate=secret; x=1`}, "X-Secret": {"1"},
-		"Cf-Ray": {"1"}, "X-Forwarded-For": {"9.9.9.9"}, "Authorization": {"Basic zzz"},
+		"Cf-Ray": {"1"}, "X-Request-Start": {"1"}, "X-Forwarded-For": {"9.9.9.9"}, "Authorization": {"Basic zzz"},
 	})
 	r := <-got
 	host := strings.TrimPrefix(up.URL, "http://")
@@ -197,7 +197,7 @@ func TestRequestRewriting(t *testing.T) {
 	eq(t, "referer", r.Header.Get("Referer"), up.URL+"/inbox?q=1")
 	eq(t, "cookie", r.Header.Get("Cookie"), `sid="a b"; x=1`)
 	eq(t, "custom header", r.Header.Get("Authorization"), "Bearer abc")
-	for _, n := range []string{"X-Secret", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host"} {
+	for _, n := range []string{"X-Secret", "Cf-Ray", "X-Request-Start", "X-Forwarded-For", "X-Forwarded-Host"} {
 		eq(t, n, r.Header.Get(n), "")
 	}
 

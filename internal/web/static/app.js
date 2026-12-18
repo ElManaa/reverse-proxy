@@ -208,7 +208,7 @@ const form = $('editor-form');
 const fields = form.elements;
 const texts = ['name', 'target_url', 'slug'];
 const numbers = ['timeout_seconds', 'max_body_mb', 'rate_limit_rpm'];
-const checks = ['enabled', 'require_login', 'strip_prefix', 'websocket', 'rewrite_cookies', 'rewrite_body', 'forward_headers', 'insecure_tls', 'access_log'];
+const checks = ['enabled', 'require_login', 'strip_prefix', 'websocket', 'rewrite_cookies', 'rewrite_body', 'forward_headers', 'browser_fingerprint', 'insecure_tls', 'access_log'];
 
 function openEditor(a) {
   editing = a;
@@ -327,8 +327,9 @@ async function loadLogs() {
   $('logs-table').hidden = entries.length === 0;
   $('logs-table').tBodies[0].replaceChildren(...entries.map((l) => el('tr', {},
     el('td', { textContent: new Date(l.time).toLocaleString() }),
-    el('td', { textContent: l.status, className: l.status >= 500 ? 'bad' : '' }),
+    el('td', { textContent: l.status, className: l.status >= 400 || l.target_status >= 400 ? 'bad' : '' }),
     el('td', { textContent: `${l.method} ${l.path}`, className: 'path' }),
+    el('td', { textContent: l.note || '', className: l.note ? 'details' : '' }),
     el('td', { textContent: size(l.bytes), className: 'num' }),
     el('td', { textContent: duration(l.duration_ms), className: 'num' }),
     el('td', { textContent: l.ip }))));

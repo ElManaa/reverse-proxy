@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -40,7 +39,7 @@ type AppProxy struct {
 	urls         urlReplacer
 
 	rp        *httputil.ReverseProxy
-	transport *http.Transport
+	transport *browserTransport
 	limiter   *limiter
 	log       func(store.LogEntry)
 	stats     *stats
@@ -54,6 +53,7 @@ type ctxKey struct{}
 type reqInfo struct {
 	clientIP string
 	client   context.Context // the visitor's own context
+	diag     *diagInfo
 }
 
 var errHTTPSRequired = errors.New("the target redirects http to https: change the target URL to https://")
@@ -78,19 +78,8 @@ func newAppProxy(cfg *config.Config, a model.App, log func(store.LogEntry)) (*Ap
 	if a.RateLimitRPM > 0 {
 		p.limiter = newLimiter(a.RateLimitRPM)
 	}
-	p.transport = &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig:       &tls.Config{InsecureSkipVerify: a.InsecureTLS},
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: time.Duration(a.TimeoutSeconds) * time.Second,
-		ExpectContinueTimeout: time.Second,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   32,
-		ForceAttemptHTTP2:     true,
-		HTTP2:                 &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
-		DisableCompression:    true, // encodings are passed through untouched
+	if p.transport, err = newBrowserTransport(cfg, a); err != nil {
+		return nil, fmt.Errorf("app %q: %w", a.Name, err)
 	}
 	p.rp = &httputil.ReverseProxy{
 		Transport:      p.transport,
@@ -111,21 +100,25 @@ func (p *AppProxy) Prefix() string    { return p.prefix }
 func (p *AppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request, clientIP string) {
 	start := time.Now()
 	rec := &recorder{ResponseWriter: w}
+	diag := &diagInfo{reqHost: r.Host}
 	defer func() {
 		p.stats.requests.Add(1)
-		if !p.App.AccessLog {
-			return
-		}
 		if rec.status == 0 { // nothing went through WriteHeader
 			rec.status = 499
 			if isWebSocket(r) {
 				rec.status = http.StatusSwitchingProtocols
 			}
 		}
-		p.log(store.LogEntry{
-			AppID: p.App.ID, Time: start, IP: clientIP, Method: r.Method, Path: truncate(r.URL.Path, 512),
-			Status: rec.status, Bytes: rec.bytes, DurationMS: time.Since(start).Milliseconds(),
-		})
+		duration := time.Since(start).Milliseconds()
+		note := describeFailure(diag)
+		if p.App.AccessLog {
+			p.log(store.LogEntry{
+				AppID: p.App.ID, Time: start, IP: clientIP, Method: r.Method, Path: truncate(r.URL.Path, 512),
+				Status: rec.status, TargetStatus: diag.upstreamStatus, Note: truncate(note, 300),
+				Bytes: rec.bytes, DurationMS: duration,
+			})
+		}
+		p.logRequest(r, clientIP, rec, diag, note, duration)
 	}()
 
 	if p.limiter != nil && !p.limiter.allow(clientIP) {
@@ -148,7 +141,7 @@ func (p *AppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request, clientIP st
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ctxKey{}, reqInfo{clientIP, r.Context()}))
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ctxKey{}, reqInfo{clientIP, r.Context(), diag}))
 	defer cancel()
 	stop := context.AfterFunc(p.ctx, cancel)
 	defer stop()
@@ -178,7 +171,7 @@ func (p *AppProxy) rewriteRequest(pr *httputil.ProxyRequest) {
 	for name := range h {
 		// Details added by whatever sits in front of us. Cloudflare-hosted
 		// targets reject requests that already carry Cf-* headers.
-		if strings.HasPrefix(name, "Cf-") || strings.HasPrefix(name, "X-Railway-") || name == "Cdn-Loop" || name == "Via" || name == "X-Real-Ip" || name == "True-Client-Ip" {
+		if strings.HasPrefix(name, "Cf-") || strings.HasPrefix(name, "X-Railway-") || name == "Cdn-Loop" || name == "Via" || name == "X-Request-Start" || name == "X-Real-Ip" || name == "True-Client-Ip" {
 			delete(h, name)
 		}
 	}
@@ -207,15 +200,12 @@ func (p *AppProxy) rewriteRequest(pr *httputil.ProxyRequest) {
 
 	applyFilter(h, p.App.RequestFilter, requestEssentials)
 
-	if p.App.RewriteBody {
-		// Bodies can only be rewritten in an encoding we can decode.
-		if strings.Contains(strings.Join(in.Header["Accept-Encoding"], ","), "gzip") {
-			h.Set("Accept-Encoding", "gzip")
-		} else {
-			h.Set("Accept-Encoding", "identity")
-		}
-	}
 	p.setCustomHeaders(out)
+	if info.diag != nil {
+		info.diag.reqHost = out.Host
+		info.diag.reqURL = out.URL.String()
+		info.diag.reqHeader = out.Header.Clone()
+	}
 }
 
 func (p *AppProxy) setCustomHeaders(r *http.Request) {
@@ -252,6 +242,14 @@ func (p *AppProxy) targetReferer(ref string) string {
 func (p *AppProxy) modifyResponse(res *http.Response) error {
 	h := res.Header
 	p.stats.ok()
+	var diag *diagInfo
+	if info, ok := res.Request.Context().Value(ctxKey{}).(reqInfo); ok {
+		diag = info.diag
+	}
+	if diag != nil {
+		diag.upstreamStatus = res.StatusCode
+		diag.respHeader = h.Clone()
+	}
 
 	// These describe the target's own domain and would be wrong on ours.
 	h.Del("Alt-Svc")
@@ -297,6 +295,9 @@ func (p *AppProxy) modifyResponse(res *http.Response) error {
 		if err := p.rewriteBody(res); err != nil {
 			return fmt.Errorf("read response body: %w", err)
 		}
+	}
+	if diag != nil && res.StatusCode >= 400 {
+		diag.snippet = captureSnippet(res, 16<<10)
 	}
 	applyFilter(h, p.App.ResponseFilter, responseEssentials)
 	return nil
@@ -397,6 +398,9 @@ func (p *AppProxy) mapRefresh(v string) string {
 
 func (p *AppProxy) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	info, _ := r.Context().Value(ctxKey{}).(reqInfo)
+	if info.diag != nil {
+		info.diag.upstreamErr = err.Error()
+	}
 	var tooBig *http.MaxBytesError
 	var netErr net.Error
 	switch {

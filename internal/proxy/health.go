@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sync"
@@ -78,7 +79,7 @@ func (p *AppProxy) Check(parent context.Context) {
 		p.stats.fail(err)
 		return
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; reverse-proxy-dashboard health check)")
+	setHealthHeaders(req)
 	p.setCustomHeaders(req)
 
 	start, note := time.Now(), ""
@@ -91,6 +92,8 @@ func (p *AppProxy) Check(parent context.Context) {
 	case errors.Is(err, context.DeadlineExceeded):
 		err = fmt.Errorf("no answer within %d seconds", int(checkTimeout.Seconds()))
 	case err == nil:
+		status := res.StatusCode
+		server, cfm, ray := res.Header.Get("Server"), res.Header.Get("Cf-Mitigated"), res.Header.Get("Cf-Ray")
 		res.Body.Close()
 		note = p.checkNote(res)
 		if res.StatusCode >= 500 {
@@ -98,9 +101,23 @@ func (p *AppProxy) Check(parent context.Context) {
 		} else if p.redirectsToHTTPS(res, res.Header.Get("Location")) {
 			err = errHTTPSRequired
 		}
+		attrs := []any{"app", p.App.Slug, "url", p.App.TargetURL, "status", status, "latency_ms", latency,
+			"server", server, "cf_mitigated", cfm, "cf_ray", ray}
+		if note != "" {
+			attrs = append(attrs, "note", note)
+		}
+		if err != nil {
+			attrs = append(attrs, "error", err.Error())
+			slog.Warn("health check", attrs...)
+		} else {
+			slog.Info("health check", attrs...)
+		}
 	}
 	if err != nil {
 		p.stats.fail(err)
+		if parent.Err() == nil {
+			slog.Warn("health check failed", "app", p.App.Slug, "url", p.App.TargetURL, "error", err.Error())
+		}
 	}
 
 	now := time.Now()

@@ -43,14 +43,15 @@ type App struct {
 	Slug      string `json:"slug"` // subdomain label or first path segment
 	Enabled   bool   `json:"enabled"`
 
-	RequireLogin   bool `json:"require_login"`   // visitors need a dashboard session
-	StripPrefix    bool `json:"strip_prefix"`    // path mode only
-	WebSocket      bool `json:"websocket"`       //
-	RewriteCookies bool `json:"rewrite_cookies"` // fix cookie Domain/Path/Secure
-	RewriteBody    bool `json:"rewrite_body"`    // fix target URLs inside HTML/CSS/JS
-	ForwardHeaders bool `json:"forward_headers"` // send X-Forwarded-*
-	InsecureTLS    bool `json:"insecure_tls"`    // accept self-signed target certificates
-	AccessLog      bool `json:"access_log"`
+	RequireLogin       bool `json:"require_login"`       // visitors need a dashboard session
+	StripPrefix        bool `json:"strip_prefix"`        // path mode only
+	WebSocket          bool `json:"websocket"`           //
+	RewriteCookies     bool `json:"rewrite_cookies"`     // fix cookie Domain/Path/Secure
+	RewriteBody        bool `json:"rewrite_body"`        // fix target URLs inside HTML/CSS/JS
+	ForwardHeaders     bool `json:"forward_headers"`     // send X-Forwarded-*
+	InsecureTLS        bool `json:"insecure_tls"`        // accept self-signed target certificates
+	BrowserFingerprint bool `json:"browser_fingerprint"` // look like a real browser to bot protection
+	AccessLog          bool `json:"access_log"`
 
 	RequestHeaders []Header     `json:"request_headers"`
 	RequestFilter  HeaderFilter `json:"request_filter"`
@@ -68,7 +69,7 @@ type App struct {
 func Decode(data []byte) (App, error) {
 	a := App{
 		Mode: ModeSubdomain, Enabled: true, RequireLogin: true, StripPrefix: true,
-		WebSocket: true, RewriteCookies: true, RewriteBody: true, AccessLog: true,
+		WebSocket: true, RewriteCookies: true, RewriteBody: true, BrowserFingerprint: true, AccessLog: true,
 		RequestFilter:  HeaderFilter{Mode: FilterOff},
 		ResponseFilter: HeaderFilter{Mode: FilterOff},
 		TimeoutSeconds: 60, MaxBodyMB: 100,

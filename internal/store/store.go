@@ -42,9 +42,11 @@ CREATE TABLE IF NOT EXISTS access_logs (
 	ip          TEXT NOT NULL,
 	method      TEXT NOT NULL,
 	path        TEXT NOT NULL,
-	status      INTEGER NOT NULL,
-	bytes       INTEGER NOT NULL,
-	duration_ms INTEGER NOT NULL
+	status        INTEGER NOT NULL,
+	target_status INTEGER NOT NULL DEFAULT 0,
+	note          TEXT NOT NULL DEFAULT '',
+	bytes         INTEGER NOT NULL,
+	duration_ms   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS access_logs_app ON access_logs (app_id, id);
 `
@@ -74,10 +76,49 @@ func Open(dir string, logKeep int) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("prepare database: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
 	s := &Store{db: db, logs: make(chan LogEntry, 4096), logKeep: logKeep, stop: make(chan struct{})}
 	s.done.Add(1)
 	go s.writeLogs()
 	return s, nil
+}
+
+// migrate adds diagnostic columns to databases created by older versions.
+func migrate(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(access_logs)`)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if !have["target_status"] {
+		if _, err := db.Exec(`ALTER TABLE access_logs ADD COLUMN target_status INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !have["note"] {
+		if _, err := db.Exec(`ALTER TABLE access_logs ADD COLUMN note TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Close() error {
@@ -204,14 +245,16 @@ func (s *Store) LoadSessions() (map[string]time.Time, error) {
 // ---- access logs ----
 
 type LogEntry struct {
-	AppID      string    `json:"-"`
-	Time       time.Time `json:"time"`
-	IP         string    `json:"ip"`
-	Method     string    `json:"method"`
-	Path       string    `json:"path"` // never includes the query string
-	Status     int       `json:"status"`
-	Bytes      int64     `json:"bytes"`
-	DurationMS int64     `json:"duration_ms"`
+	AppID        string    `json:"-"`
+	Time         time.Time `json:"time"`
+	IP           string    `json:"ip"`
+	Method       string    `json:"method"`
+	Path         string    `json:"path"` // never includes the query string
+	Status       int       `json:"status"`
+	TargetStatus int       `json:"target_status,omitempty"`
+	Note         string    `json:"note,omitempty"`
+	Bytes        int64     `json:"bytes"`
+	DurationMS   int64     `json:"duration_ms"`
 }
 
 // Log queues an entry. It never blocks a request: if the disk cannot keep up,
@@ -224,7 +267,7 @@ func (s *Store) Log(e LogEntry) {
 }
 
 func (s *Store) Logs(appID string, limit int) ([]LogEntry, error) {
-	rows, err := s.db.Query(`SELECT ts, ip, method, path, status, bytes, duration_ms
+	rows, err := s.db.Query(`SELECT ts, ip, method, path, status, target_status, note, bytes, duration_ms
 		FROM access_logs WHERE app_id = ? ORDER BY id DESC LIMIT ?`, appID, limit)
 	if err != nil {
 		return nil, err
@@ -234,7 +277,7 @@ func (s *Store) Logs(appID string, limit int) ([]LogEntry, error) {
 	for rows.Next() {
 		var e LogEntry
 		var ts int64
-		if err := rows.Scan(&ts, &e.IP, &e.Method, &e.Path, &e.Status, &e.Bytes, &e.DurationMS); err != nil {
+		if err := rows.Scan(&ts, &e.IP, &e.Method, &e.Path, &e.Status, &e.TargetStatus, &e.Note, &e.Bytes, &e.DurationMS); err != nil {
 			return nil, err
 		}
 		e.Time = time.UnixMilli(ts)
@@ -273,15 +316,15 @@ func (s *Store) flushLogs() {
 		}
 		defer tx.Rollback()
 		// The EXISTS check keeps late entries of a deleted app out.
-		st, err := tx.Prepare(`INSERT INTO access_logs (app_id, ts, ip, method, path, status, bytes, duration_ms)
-			SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM apps WHERE id = ?1)`)
+		st, err := tx.Prepare(`INSERT INTO access_logs (app_id, ts, ip, method, path, status, target_status, note, bytes, duration_ms)
+			SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE EXISTS (SELECT 1 FROM apps WHERE id = ?1)`)
 		if err != nil {
 			return err
 		}
 		defer st.Close()
 		for range n {
 			e := <-s.logs
-			if _, err := st.Exec(e.AppID, e.Time.UnixMilli(), e.IP, e.Method, e.Path, e.Status, e.Bytes, e.DurationMS); err != nil {
+			if _, err := st.Exec(e.AppID, e.Time.UnixMilli(), e.IP, e.Method, e.Path, e.Status, e.TargetStatus, e.Note, e.Bytes, e.DurationMS); err != nil {
 				return err
 			}
 		}

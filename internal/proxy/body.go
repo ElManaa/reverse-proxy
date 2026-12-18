@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 	"golang.org/x/net/html"
 )
 
@@ -40,9 +43,15 @@ func docKindOf(contentType string) docKind {
 
 func (p *AppProxy) rewriteBody(res *http.Response) error {
 	kind := docKindOf(res.Header.Get("Content-Type"))
-	enc := strings.ToLower(res.Header.Get("Content-Encoding"))
-	if kind == kindOther || (enc != "" && enc != "identity" && enc != "gzip") {
+	if kind == kindOther {
 		return nil
+	}
+	enc := strings.ToLower(strings.TrimSpace(res.Header.Get("Content-Encoding")))
+	if enc == "identity" {
+		enc = ""
+	}
+	if !supportedEncoding(enc) {
+		return nil // pass unknown encodings through untouched
 	}
 	if res.Request.Method == http.MethodHead {
 		res.Header.Del("Content-Length") // the real length is only known after rewriting
@@ -54,27 +63,27 @@ func (p *AppProxy) rewriteBody(res *http.Response) error {
 	}
 
 	raw := res.Body
-	var body io.Reader = raw
-	if enc == "gzip" {
-		gz, err := gzip.NewReader(raw)
+	body, closers, err := decodeContent(raw, enc)
+	if err != nil {
 		if err == io.EOF { // empty body
 			return nil
-		} else if err != nil {
-			return err
 		}
-		body = gz
+		return err
 	}
 	doc, err := io.ReadAll(io.LimitReader(body, maxRewrite+1))
 	if err != nil {
+		closeAll(closers)
 		return err
 	}
 	res.Header.Del("Content-Encoding")
 	res.Header.Del("Content-Length")
 	if len(doc) > maxRewrite {
 		res.ContentLength = -1
-		res.Body = readCloser{io.MultiReader(bytes.NewReader(doc), body), raw}
+		all := append(closers, raw)
+		res.Body = readCloser{io.MultiReader(bytes.NewReader(doc), body), multiCloser(all)}
 		return nil
 	}
+	closeAll(closers)
 	raw.Close()
 
 	doc = p.urls.replace(doc)
@@ -90,9 +99,111 @@ func (p *AppProxy) rewriteBody(res *http.Response) error {
 	return nil
 }
 
+func supportedEncoding(enc string) bool {
+	if enc == "" {
+		return true
+	}
+	for _, part := range strings.Split(enc, ",") {
+		switch strings.TrimSpace(strings.ToLower(part)) {
+		case "", "identity", "gzip", "x-gzip", "br", "zstd":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// decodeContent undoes one or more Content-Encoding layers (listed outermost
+// first) so the rewritten body can be served as plain identity.
+func decodeContent(r io.Reader, encoding string) (io.Reader, []io.Closer, error) {
+	if encoding == "" {
+		return r, nil, nil
+	}
+	parts := strings.Split(encoding, ",")
+	reader := r
+	var closers []io.Closer
+	for i := len(parts) - 1; i >= 0; i-- {
+		switch part := strings.TrimSpace(strings.ToLower(parts[i])); part {
+		case "", "identity":
+		case "gzip", "x-gzip":
+			gz, err := gzip.NewReader(reader)
+			if err != nil {
+				closeAll(closers)
+				return nil, nil, err
+			}
+			reader = gz
+			closers = append(closers, gz)
+		case "br":
+			reader = brotli.NewReader(reader)
+		case "zstd":
+			zr, err := zstd.NewReader(reader)
+			if err != nil {
+				closeAll(closers)
+				return nil, nil, err
+			}
+			rc := zr.IOReadCloser()
+			reader = rc
+			closers = append(closers, rc)
+		default:
+			closeAll(closers)
+			return nil, nil, fmt.Errorf("unsupported content-encoding %q", part)
+		}
+	}
+	return reader, closers, nil
+}
+
+func closeAll(closers []io.Closer) {
+	for _, c := range closers {
+		_ = c.Close()
+	}
+}
+
+// captureSnippet keeps the start of an error response for the log, puts the
+// body back untouched for the visitor, and decodes it when needed.
+func captureSnippet(res *http.Response, max int) string {
+	if res.Body == nil || res.StatusCode < 400 || res.StatusCode == http.StatusNotModified {
+		return ""
+	}
+	ct := strings.ToLower(res.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text") && !strings.Contains(ct, "html") && !strings.Contains(ct, "json") && !strings.Contains(ct, "xml") {
+		return ""
+	}
+	orig := res.Body
+	buf := make([]byte, max)
+	n, _ := io.ReadFull(io.LimitReader(orig, int64(max)), buf)
+	if n == 0 {
+		return ""
+	}
+	chunk := buf[:n]
+	res.Body = readCloser{io.MultiReader(bytes.NewReader(chunk), orig), orig}
+	decoded := chunk
+	enc := strings.ToLower(strings.TrimSpace(res.Header.Get("Content-Encoding")))
+	if enc != "" && enc != "identity" && supportedEncoding(enc) {
+		if r, closers, err := decodeContent(bytes.NewReader(chunk), enc); err == nil {
+			if b, err := io.ReadAll(io.LimitReader(r, int64(max))); err == nil {
+				decoded = b
+			}
+			closeAll(closers)
+		}
+	}
+	return sanitizeSnippet(string(decoded), 800)
+}
+
 type readCloser struct {
 	io.Reader
 	io.Closer
+}
+
+type multiCloser []io.Closer
+
+func (m multiCloser) Close() error {
+	var first error
+	for _, c := range m {
+		if err := c.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // ---- absolute URLs ----

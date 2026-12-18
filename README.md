@@ -98,13 +98,14 @@ To reach something on the Docker host itself, use `http://host.docker.internal:P
 | Fix links in pages | on | Replaces the target's address in HTML, CSS and JavaScript up to 16 MB |
 | Remove the path before forwarding | on | Path mode only: `/wiki/a` reaches the app as `/a` |
 | Tell the app about the proxy | off | Sends `X-Forwarded-*` and keeps the public `Origin`. For your own apps |
+| Look like a real browser | on | Sends requests with a browser TLS/HTTP2 fingerprint and browser header order, so bot checks do not reject the proxy |
 | Accept any certificate | off | For internal targets with self-signed certificates |
 | Custom request headers | none | Sent with every request, for example `Authorization` or `Host` |
 | Header filters | pass all | Block-list or allow-list, for requests and for responses |
 | Timeout | 60 s | Time until the target starts to answer. Open streams are not cut |
 | Largest upload | 100 MB | Larger requests get a 413 |
 | Requests per minute | no limit | Per visitor IP |
-| Access log | on | Time, IP, method, path, status. Query strings are never stored |
+| Access log | on | Time, IP, method, path, status and a short reason when the target refuses the request. Query strings are never stored |
 
 `Host`, `Origin`, `Referer`, redirects and CSP are always adapted. Server-Sent Events and streamed responses pass through without buffering.
 
@@ -138,7 +139,7 @@ A proxy can change addresses in traffic. It cannot change what an app believes a
 - **"Sign in with Google", Microsoft, SAML and similar.** The provider returns visitors to the app's original domain, outside the proxy. Use email and password login where the app has it. For your own apps, register the public address with the provider.
 - **Passkeys and security keys.** Browsers tie them to the original domain. They cannot work here.
 - **Apps spread over several domains.** Calls to `api.example.com` from `app.example.com` go there directly, and often fail because that API only accepts its own site. Each app entry covers one host.
-- **Bot protection.** Cloudflare challenges, reCAPTCHA and similar may reject your server's IP address or the changed domain. The dashboard shows a note when a target answers 403.
+- **Bot protection.** Cloudflare challenges, reCAPTCHA and similar may still reject your server's IP address. The proxy sends requests with a real browser TLS/HTTP2 fingerprint and header order, which fixes most automatic 403s, and the dashboard shows a note when a target answers 403. Every proxied request is also written to the server log (`docker compose logs -f`) with the upstream status, Cloudflare headers and a body snippet on failures; check that log when a page is refused.
 - **JavaScript that checks or builds its own address**, for example from `location.hostname`.
 - **Path mode with large single-page apps.** Scripts that load `/api/...` are sent back to the right app by their Referer, but WebSockets to `/ws` and client-side routing are not. Use a subdomain.
 - **Files with integrity hashes added by scripts.** The proxy removes hashes in HTML only. If scripts are refused for this reason, turn off **Fix links in pages**.
@@ -182,7 +183,7 @@ Browser ─► Caddy :443 ─► app :8080 ─┬─ admin.BASE_DOMAIN    dashbo
 
 ## Development
 
-With Go 1.26 or newer:
+With Go 1.27 or newer:
 
 ```
 go test ./...
