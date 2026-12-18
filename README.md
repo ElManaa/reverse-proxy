@@ -99,6 +99,9 @@ To reach something on the Docker host itself, use `http://host.docker.internal:P
 | Remove the path before forwarding | on | Path mode only: `/wiki/a` reaches the app as `/a` |
 | Tell the app about the proxy | off | Sends `X-Forwarded-*` and keeps the public `Origin`. For your own apps |
 | Look like a real browser | on | Sends requests with a browser TLS/HTTP2 fingerprint and browser header order, so bot checks do not reject the proxy |
+| Page title | none | Replaces the browser tab, history and bookmark title with your own text. A small script keeps it in place when the app changes it |
+| Use a generic favicon | on | Replaces the app's own icon with a neutral generic icon in the tab, history and bookmarks |
+| Stealth mode | on | Renames telling cookies, strips identifying response headers, serves Claude/Anthropic assets through the proxy, hides manifests/meta names and cleans download filenames |
 | Accept any certificate | off | For internal targets with self-signed certificates |
 | Custom request headers | none | Sent with every request, for example `Authorization` or `Host` |
 | Header filters | pass all | Block-list or allow-list, for requests and for responses |

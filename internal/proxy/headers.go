@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/textproto"
 	"strings"
@@ -59,14 +60,90 @@ func stripOwnCookies(h http.Header) {
 	}
 }
 
+const stealthCookiePrefix = "s_"
+
+// Telling cookie names are replaced with a reversible base64 form so the
+// browser profile still works but does not show words like anthropic/claude.
+func stealthCookieName(name string) string {
+	return stealthCookiePrefix + base64.RawURLEncoding.EncodeToString([]byte(name))
+}
+
+func decodeStealthCookieName(name string) (string, bool) {
+	if !strings.HasPrefix(name, stealthCookiePrefix) {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(name, stealthCookiePrefix))
+	if err != nil || len(raw) == 0 {
+		return "", false
+	}
+	s := string(raw)
+	for _, r := range s {
+		if r <= 0x20 || r >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r) {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+func shouldRenameCookie(name string) bool {
+	lower := strings.ToLower(name)
+	if strings.Contains(lower, "anthropic") || strings.Contains(lower, "claude") {
+		return true
+	}
+	for _, prefix := range []string{"__host-ant", "ant_", "ant-", "ion-", "ion_"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeStealthCookies(h http.Header) {
+	lines := h["Cookie"]
+	if len(lines) == 0 {
+		return
+	}
+	changed := false
+	for i, line := range lines {
+		var parts []string
+		for _, c := range strings.Split(line, ";") {
+			c = strings.TrimSpace(c)
+			if c == "" {
+				continue
+			}
+			name, val, ok := strings.Cut(c, "=")
+			if ok {
+				if orig, good := decodeStealthCookieName(strings.TrimSpace(name)); good {
+					name, changed = orig, true
+				}
+				parts = append(parts, name+"="+val)
+			} else {
+				parts = append(parts, c)
+			}
+		}
+		lines[i] = strings.Join(parts, "; ")
+	}
+	if changed {
+		h["Cookie"] = lines
+	}
+}
+
 // publicCookie adapts a Set-Cookie value to the public host. It edits single
 // attributes rather than parsing and re-printing, so unusual values survive.
 func (p *AppProxy) publicCookie(v string) (string, bool) {
 	parts := strings.Split(v, ";")
-	name, _, _ := strings.Cut(parts[0], "=")
+	name, value, hasValue := strings.Cut(parts[0], "=")
 	name = strings.TrimSpace(name)
 	if isOwnCookie(name) {
 		return "", false
+	}
+	if p.App.Stealth && shouldRenameCookie(name) {
+		name = stealthCookieName(name)
+		if hasValue {
+			parts[0] = name + "=" + value
+		} else {
+			parts[0] = name
+		}
 	}
 	if !p.App.RewriteCookies {
 		return v, true

@@ -206,9 +206,9 @@ function confirmBox(title, text, action) {
 
 const form = $('editor-form');
 const fields = form.elements;
-const texts = ['name', 'target_url', 'slug'];
+const texts = ['name', 'target_url', 'slug', 'page_title'];
 const numbers = ['timeout_seconds', 'max_body_mb', 'rate_limit_rpm'];
-const checks = ['enabled', 'require_login', 'strip_prefix', 'websocket', 'rewrite_cookies', 'rewrite_body', 'forward_headers', 'browser_fingerprint', 'insecure_tls', 'access_log'];
+const checks = ['enabled', 'require_login', 'strip_prefix', 'websocket', 'rewrite_cookies', 'rewrite_body', 'forward_headers', 'browser_fingerprint', 'hide_favicon', 'stealth', 'insecure_tls', 'access_log'];
 
 function openEditor(a) {
   editing = a;

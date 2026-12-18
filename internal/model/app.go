@@ -40,7 +40,8 @@ type App struct {
 	Name      string `json:"name"`
 	TargetURL string `json:"target_url"`
 	Mode      string `json:"mode"`
-	Slug      string `json:"slug"` // subdomain label or first path segment
+	Slug      string `json:"slug"`       // subdomain label or first path segment
+	PageTitle string `json:"page_title"` // replaces the browser tab/history title when set
 	Enabled   bool   `json:"enabled"`
 
 	RequireLogin       bool `json:"require_login"`       // visitors need a dashboard session
@@ -51,6 +52,8 @@ type App struct {
 	ForwardHeaders     bool `json:"forward_headers"`     // send X-Forwarded-*
 	InsecureTLS        bool `json:"insecure_tls"`        // accept self-signed target certificates
 	BrowserFingerprint bool `json:"browser_fingerprint"` // look like a real browser to bot protection
+	HideFavicon        bool `json:"hide_favicon"`        // serve a generic favicon instead of the app's icon
+	Stealth            bool `json:"stealth"`             // hide target traces from browser history, cookies and assets
 	AccessLog          bool `json:"access_log"`
 
 	RequestHeaders []Header     `json:"request_headers"`
@@ -69,7 +72,7 @@ type App struct {
 func Decode(data []byte) (App, error) {
 	a := App{
 		Mode: ModeSubdomain, Enabled: true, RequireLogin: true, StripPrefix: true,
-		WebSocket: true, RewriteCookies: true, RewriteBody: true, BrowserFingerprint: true, AccessLog: true,
+		WebSocket: true, RewriteCookies: true, RewriteBody: true, BrowserFingerprint: true, HideFavicon: true, Stealth: true, AccessLog: true,
 		RequestFilter:  HeaderFilter{Mode: FilterOff},
 		ResponseFilter: HeaderFilter{Mode: FilterOff},
 		TimeoutSeconds: 60, MaxBodyMB: 100,
@@ -96,6 +99,13 @@ func (a *App) Normalize(cfg *config.Config) error {
 	a.Name = strings.TrimSpace(a.Name)
 	if a.Name == "" || len(a.Name) > 100 {
 		return errors.New("Enter a name of up to 100 characters.")
+	}
+	a.PageTitle = strings.TrimSpace(a.PageTitle)
+	if n := len([]rune(a.PageTitle)); n > 150 {
+		return errors.New("The page title can be up to 150 characters.")
+	}
+	if strings.ContainsAny(a.PageTitle, "\r\n") {
+		return errors.New("The page title must be one line.")
 	}
 
 	u, err := url.Parse(strings.TrimSpace(a.TargetURL))

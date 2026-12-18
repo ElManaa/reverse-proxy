@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -269,8 +270,8 @@ func TestBodyRewriting(t *testing.T) {
 		}
 		io.WriteString(w, page)
 	})
-	e.add("coco", up.URL, nil)
-	e.add("docs", up.URL, map[string]any{"mode": "path"})
+	e.add("coco", up.URL, map[string]any{"hide_favicon": false, "stealth": false})
+	e.add("docs", up.URL, map[string]any{"mode": "path", "hide_favicon": false, "stealth": false})
 
 	page := func(public, prefix string, pathMode bool) string {
 		s := `<!DOCTYPE html><script src="` + prefix + `/a.js" defer=""></script><script src="https://cdn.net/b.js" integrity="sha256-y"></script>`
@@ -288,6 +289,103 @@ func TestBodyRewriting(t *testing.T) {
 		eq(t, "content-encoding", res.Header.Get("Content-Encoding"), "")
 		res = e.do("GET", "https://"+base+"/docs/", "", h())
 		eq(t, "path "+enc, text(res), page("https://"+base+"/docs", "/docs", true))
+	}
+}
+
+func TestPageTitleAndFavicon(t *testing.T) {
+	e := newEnv(t)
+	up := target(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'")
+		io.WriteString(w, `<!doctype html><html><head><title>Claude</title><link rel="icon" href="/favicon.ico"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><script src="/app.js"></script></head><body>hi</body></html>`)
+	})
+	e.add("portal", up.URL, map[string]any{"mode": "path", "page_title": "Internal Portal"})
+
+	res := e.do("GET", "https://"+base+"/portal/", "", nil)
+	body := text(res)
+	if !strings.Contains(body, "<title>Internal Portal</title>") {
+		t.Errorf("title not replaced: %s", body)
+	}
+	if strings.Contains(body, "Claude") {
+		t.Errorf("old title or icon survived: %s", body)
+	}
+	iconURL := "https://" + base + "/portal/__rpd/favicon.png"
+	if !strings.Contains(body, `rel="icon" type="image/png" href="`+iconURL+`"`) {
+		t.Errorf("generic icon link missing: %s", body)
+	}
+	const marker = `<script nonce="`
+	i := strings.Index(body, marker)
+	if i < 0 {
+		t.Fatalf("title script missing: %s", body)
+	}
+	rest := body[i+len(marker):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		t.Fatalf("script nonce unreadable: %s", body)
+	}
+	nonce := rest[:j]
+	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "'nonce-"+nonce+"'") {
+		t.Errorf("CSP does not allow nonce %q: %s", nonce, res.Header.Get("Content-Security-Policy"))
+	}
+
+	icon := e.do("GET", iconURL, "", nil)
+	if icon.StatusCode != 200 || icon.Header.Get("Content-Type") != "image/png" {
+		t.Errorf("favicon: %d %s", icon.StatusCode, icon.Header.Get("Content-Type"))
+	}
+	if c := e.do("GET", "https://"+base+"/portal/favicon.ico", "", nil).StatusCode; c != 200 {
+		t.Errorf("favicon.ico route: %d", c)
+	}
+
+	// The title and generic favicon also work when link rewriting is off.
+	e.add("plain", up.URL, map[string]any{"mode": "path", "rewrite_body": false, "page_title": "Plain Portal"})
+	plain := text(e.do("GET", "https://"+base+"/plain/", "", nil))
+	if !strings.Contains(plain, "<title>Plain Portal</title>") || !strings.Contains(plain, "/plain/__rpd/favicon.png") {
+		t.Errorf("title with rewrite_body off failed: %s", plain)
+	}
+}
+
+func TestStealthMode(t *testing.T) {
+	e := newEnv(t)
+	gotCookie := make(chan string, 1)
+	up := target(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case gotCookie <- r.Header.Get("Cookie"):
+		default:
+		}
+		h := w.Header()
+		h.Set("Content-Type", "text/html; charset=utf-8")
+		h.Set("X-Ion-Version", "secret")
+		h.Set("Server", "cloudflare")
+		h.Set("Content-Disposition", `attachment; filename="claude-export.json"`)
+		h.Add("Set-Cookie", "anthropic-device-id=abc; Path=/; Secure; HttpOnly")
+		io.WriteString(w, `<!doctype html><html><head><meta property="og:site_name" content="Claude.ai"><meta name="generator" content="Claude"><link rel="manifest" href="/manifest.json"><link rel="preconnect" href="https://assets-proxy.anthropic.com"><link rel="modulepreload" href="https://assets-proxy.anthropic.com/x.js"></head><body><a href="https://assets-proxy.anthropic.com/x">x</a></body></html>`)
+	})
+	e.add("portal", up.URL, map[string]any{"mode": "path", "page_title": "Internal Portal"})
+
+	cookie := "s_" + base64.RawURLEncoding.EncodeToString([]byte("anthropic-device-id")) + "=abc; other=1"
+	res := e.do("GET", "https://"+base+"/portal/", "", http.Header{"Cookie": {cookie}})
+	body := text(res)
+	eq(t, "upstream cookie", <-gotCookie, "anthropic-device-id=abc; other=1")
+	eq(t, "x-ion header", res.Header.Get("X-Ion-Version"), "")
+	eq(t, "server header", res.Header.Get("Server"), "")
+	if cd := res.Header.Get("Content-Disposition"); !strings.Contains(cd, "portal-export.json") || strings.Contains(strings.ToLower(cd), "claude") {
+		t.Errorf("content-disposition: %q", cd)
+	}
+	if sc := strings.Join(res.Header["Set-Cookie"], "|"); !strings.Contains(sc, "s_") || strings.Contains(strings.ToLower(sc), "anthropic") {
+		t.Errorf("set-cookie: %q", sc)
+	}
+	for _, want := range []string{
+		`https://` + base + `/portal/__rpd/ext/assets-proxy.anthropic.com/x.js`,
+		`<meta property="og:site_name" content="Internal Portal">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in %s", want, body)
+		}
+	}
+	for _, gone := range []string{"manifest.json", "preconnect", "generator", "Claude.ai"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("%q survived in %s", gone, body)
+		}
 	}
 }
 

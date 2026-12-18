@@ -140,6 +140,14 @@ func (p *AppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request, clientIP st
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 	}
+	if p.App.HideFavicon && p.isFaviconRequest(r) {
+		p.serveFavicon(rec, r)
+		return
+	}
+	if p.App.Stealth && strings.HasPrefix(r.URL.EscapedPath(), p.extPrefix()) {
+		p.serveExternal(rec, r, diag)
+		return
+	}
 
 	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ctxKey{}, reqInfo{clientIP, r.Context(), diag}))
 	defer cancel()
@@ -168,6 +176,9 @@ func (p *AppProxy) rewriteRequest(pr *httputil.ProxyRequest) {
 
 	h := out.Header
 	stripOwnCookies(h)
+	if p.App.Stealth {
+		decodeStealthCookies(h)
+	}
 	for name := range h {
 		// Details added by whatever sits in front of us. Cloudflare-hosted
 		// targets reject requests that already carry Cf-* headers.
@@ -285,13 +296,16 @@ func (p *AppProxy) modifyResponse(res *http.Response) error {
 	if h.Get("Access-Control-Allow-Origin") == p.targetOrigin {
 		h.Set("Access-Control-Allow-Origin", p.publicOrigin)
 	}
+	if v := h.Get("Content-Disposition"); v != "" {
+		h.Set("Content-Disposition", p.rewriteContentDisposition(v))
+	}
 	for _, name := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
 		for i, v := range h[name] {
 			h[name][i] = p.publicCSP(v)
 		}
 	}
 
-	if p.App.RewriteBody {
+	if p.App.RewriteBody || p.App.PageTitle != "" || p.App.HideFavicon || p.App.Stealth {
 		if err := p.rewriteBody(res); err != nil {
 			return fmt.Errorf("read response body: %w", err)
 		}
@@ -299,6 +313,7 @@ func (p *AppProxy) modifyResponse(res *http.Response) error {
 	if diag != nil && res.StatusCode >= 400 {
 		diag.snippet = captureSnippet(res, 16<<10)
 	}
+	p.stripStealthResponseHeaders(h)
 	applyFilter(h, p.App.ResponseFilter, responseEssentials)
 	return nil
 }

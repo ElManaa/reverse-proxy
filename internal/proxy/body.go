@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	stdhtml "html"
 	"io"
 	"mime"
 	"net/http"
@@ -43,7 +44,14 @@ func docKindOf(contentType string) docKind {
 
 func (p *AppProxy) rewriteBody(res *http.Response) error {
 	kind := docKindOf(res.Header.Get("Content-Type"))
+	fixLinks := p.App.RewriteBody
+	stealth := p.App.Stealth
+	needsHead := p.App.PageTitle != "" || p.App.HideFavicon || stealth
 	if kind == kindOther {
+		if !stealth || !strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "json") {
+			return nil
+		}
+	} else if !fixLinks && !needsHead && !stealth {
 		return nil
 	}
 	enc := strings.ToLower(strings.TrimSpace(res.Header.Get("Content-Encoding")))
@@ -86,12 +94,29 @@ func (p *AppProxy) rewriteBody(res *http.Response) error {
 	closeAll(closers)
 	raw.Close()
 
-	doc = p.urls.replace(doc)
+	if fixLinks {
+		doc = p.urls.replace(doc)
+	}
+	if stealth {
+		doc = p.rewriteStealthURLs(doc)
+	}
 	switch kind {
 	case kindHTML:
-		doc = p.rewriteHTML(doc)
+		inject := ""
+		if needsHead {
+			nonce := newNonce()
+			addCSPNonce(res.Header, nonce)
+			iconURL := ""
+			if p.App.HideFavicon {
+				iconURL = p.iconURL()
+			}
+			inject = headInjectHTML(p.App.PageTitle, iconURL, nonce, p.App.Stealth)
+		}
+		doc = p.rewriteHTML(doc, fixLinks, inject)
 	case kindCSS:
-		doc = p.rewriteCSS(doc)
+		if fixLinks {
+			doc = p.rewriteCSS(doc)
+		}
 	}
 	res.Body = io.NopCloser(bytes.NewReader(doc))
 	res.ContentLength = int64(len(doc))
@@ -314,19 +339,33 @@ var urlAttrs = map[string]bool{
 	"data-src": true, "data-href": true,
 }
 
-// rewriteHTML maps root-relative links when public and target paths differ, and
-// removes integrity hashes from files this proxy may have edited. Tags that
-// need no change are copied byte for byte.
-func (p *AppProxy) rewriteHTML(doc []byte) []byte {
-	if !p.mapPaths && !bytes.Contains(doc, []byte("integrity")) {
+// rewriteHTML maps root-relative links when public and target paths differ,
+// removes integrity hashes from files this proxy may have edited, replaces the
+// page title, strips the app's favicon links and injects our head snippet.
+// Tags that need no change are copied byte for byte.
+func (p *AppProxy) rewriteHTML(doc []byte, fixLinks bool, inject string) []byte {
+	title := p.App.PageTitle
+	hideFavicon := p.App.HideFavicon
+	if !fixLinks && title == "" && !hideFavicon {
+		return doc
+	}
+	if fixLinks && title == "" && !hideFavicon && !p.mapPaths && !bytes.Contains(doc, []byte("integrity")) {
 		return doc
 	}
 	z := html.NewTokenizer(bytes.NewReader(doc))
-	out := bytes.NewBuffer(make([]byte, 0, len(doc)+1024))
-	read, inStyle := 0, false
+	out := bytes.NewBuffer(make([]byte, 0, len(doc)+len(inject)+1024))
+	read, inStyle, inTitle, titleDone, injected := 0, false, false, false, false
+	escapedTitle := stdhtml.EscapeString(title)
+	writeInject := func() {
+		if inject != "" && !injected {
+			out.WriteString(inject)
+			injected = true
+		}
+	}
 	for {
 		tt := z.Next()
 		if tt == html.ErrorToken {
+			writeInject()
 			out.Write(doc[read:])
 			return out.Bytes()
 		}
@@ -334,23 +373,130 @@ func (p *AppProxy) rewriteHTML(doc []byte) []byte {
 		read += len(raw)
 		switch tt {
 		case html.TextToken:
-			if inStyle {
+			if inStyle && fixLinks {
 				raw = p.rewriteCSS(raw)
+			}
+			if inTitle {
+				if !titleDone {
+					out.WriteString(escapedTitle)
+					titleDone = true
+				}
+				continue
 			}
 			out.Write(raw)
 		case html.StartTagToken, html.SelfClosingTagToken:
 			tok := z.Token()
-			inStyle = tok.Data == "style" && tt == html.StartTagToken
-			if p.rewriteTag(&tok) {
-				out.WriteString(tok.String())
+			drop := (hideFavicon && isIconLink(tok)) || (p.App.Stealth && isStealthNoiseLink(tok))
+			changed := false
+			if !drop && p.App.Stealth && tok.Data == "meta" {
+				var dropMeta bool
+				changed, dropMeta = p.rewriteStealthMeta(&tok)
+				drop = dropMeta
+			}
+			if !drop {
+				inStyle = fixLinks && tok.Data == "style" && tt == html.StartTagToken
+				if tok.Data == "title" && tt == html.StartTagToken && title != "" && !titleDone {
+					inTitle = true
+				}
+				if changed || (fixLinks && p.rewriteTag(&tok)) {
+					out.WriteString(tok.String())
+				} else {
+					out.Write(raw)
+				}
 			} else {
-				out.Write(raw)
+				inStyle = false
 			}
 		default:
-			inStyle = false
+			if tt == html.EndTagToken {
+				tok := z.Token()
+				if tok.Data == "head" {
+					writeInject()
+				}
+				if inTitle && tok.Data == "title" {
+					if !titleDone {
+						out.WriteString(escapedTitle)
+						titleDone = true
+					}
+					inTitle = false
+				}
+				inStyle = false
+			} else {
+				inStyle = false
+			}
 			out.Write(raw)
 		}
 	}
+}
+
+func isIconLink(tok html.Token) bool {
+	if tok.Data != "link" {
+		return false
+	}
+	rel, href := "", ""
+	for _, a := range tok.Attr {
+		switch a.Key {
+		case "rel":
+			rel = strings.ToLower(a.Val)
+		case "href":
+			href = strings.ToLower(a.Val)
+		}
+	}
+	if strings.Contains(rel, "icon") || strings.Contains(href, "favicon") || strings.Contains(href, "apple-touch-icon") {
+		return true
+	}
+	return (strings.Contains(rel, "preload") || strings.Contains(rel, "prefetch")) &&
+		(strings.Contains(href, "icon") || strings.Contains(href, "/logo"))
+}
+
+func isStealthNoiseLink(tok html.Token) bool {
+	if tok.Data != "link" {
+		return false
+	}
+	rel := ""
+	for _, a := range tok.Attr {
+		if a.Key == "rel" {
+			rel = strings.ToLower(a.Val)
+		}
+	}
+	return strings.Contains(rel, "manifest") || strings.Contains(rel, "preconnect") || strings.Contains(rel, "dns-prefetch")
+}
+
+// rewriteStealthMeta hides app names and generator hints in the HTML head.
+func (p *AppProxy) rewriteStealthMeta(tok *html.Token) (changed, drop bool) {
+	if !p.App.Stealth || tok.Data != "meta" {
+		return false, false
+	}
+	key := ""
+	for _, a := range tok.Attr {
+		switch a.Key {
+		case "name", "property", "itemprop":
+			key = strings.ToLower(strings.TrimSpace(a.Val))
+		}
+	}
+	if key == "" {
+		return false, false
+	}
+	if key == "generator" {
+		return true, true
+	}
+	switch key {
+	case "application-name", "apple-mobile-web-app-title", "og:site_name", "og:title", "twitter:title", "twitter:site":
+		if p.App.PageTitle == "" {
+			return false, false
+		}
+		for i := range tok.Attr {
+			if tok.Attr[i].Key == "content" {
+				if tok.Attr[i].Val == p.App.PageTitle {
+					return false, false
+				}
+				tok.Attr[i].Val = p.App.PageTitle
+				return true, false
+			}
+		}
+		tok.Attr = append(tok.Attr, html.Attribute{Key: "content", Val: p.App.PageTitle})
+		return true, false
+	}
+	return false, false
 }
 
 // rewriteTag reports whether it changed anything.

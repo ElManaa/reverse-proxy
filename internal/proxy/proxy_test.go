@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/andybalholm/brotli"
 	fhttp "github.com/bogdanfinn/fhttp"
 	"github.com/klauspost/compress/zstd"
+
+	"reverseproxy/internal/model"
 )
 
 func TestDecodeContent(t *testing.T) {
@@ -46,6 +49,37 @@ func TestDecodeContent(t *testing.T) {
 	}
 	if supportedEncoding("compress") {
 		t.Error("unknown encoding reported as supported")
+	}
+}
+
+func TestStealthURLRewriting(t *testing.T) {
+	u, _ := url.Parse("https://claude.ai")
+	p := &AppProxy{
+		App:    model.App{Stealth: true, Slug: "portal"},
+		target: u, publicURL: "https://tools.example.com/portal", publicOrigin: "https://tools.example.com",
+	}
+	in := `<script src="https://assets-proxy.anthropic.com/x.js"></script>` +
+		`<a href="https://claude.ai/foo">x</a>` +
+		`<img src="https://abc123.w.hcaptcha.com/i.png">`
+	want := `<script src="https://tools.example.com/portal/__rpd/ext/assets-proxy.anthropic.com/x.js"></script>` +
+		`<a href="https://tools.example.com/portal/foo">x</a>` +
+		`<img src="https://tools.example.com/portal/__rpd/ext/abc123.w.hcaptcha.com/i.png">`
+	if got := string(p.rewriteStealthURLs([]byte(in))); got != want {
+		t.Errorf("stealth URLs:\n got %s\nwant %s", got, want)
+	}
+	for host, ok := range map[string]bool{
+		"assets-proxy.anthropic.com": true, "abc.w.hcaptcha.com": true, "s-cdn.anthropic.com": true,
+		"evil.com": false, "anthro pic.com": false, "evilclaude.ai": false,
+	} {
+		if got := p.isStealthAssetHost(host); got != ok {
+			t.Errorf("isStealthAssetHost(%q) = %v", host, got)
+		}
+	}
+	if got, ok := decodeStealthCookieName(stealthCookieName("__Host-ant_t2")); !ok || got != "__Host-ant_t2" {
+		t.Errorf("cookie name roundtrip: %q %v", got, ok)
+	}
+	if shouldRenameCookie("activitySessionId") || !shouldRenameCookie("anthropic-device-id") {
+		t.Error("cookie rename selection is wrong")
 	}
 }
 

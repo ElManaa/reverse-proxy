@@ -71,6 +71,10 @@
       <div class="address mono"><span id="addr-before"></span><input id="f-slug" name="slug" aria-label="Public subdomain or path" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="coco"><span id="addr-after"></span></div>
       <p class="hint" id="mode-hint"></p>
 
+      <label for="f-page-title">Page title (optional)</label>
+      <input id="f-page-title" name="page_title" autocomplete="off" placeholder="Internal Portal" maxlength="150" aria-describedby="h-page-title">
+      <p class="hint" id="h-page-title">Shown in the browser tab, history and bookmarks instead of the app's own title. A boring, normal title is less noticeable in history.</p>
+
       <label class="check"><input type="checkbox" name="require_login">
         <span>Only let me in<small>Visitors must log in to this dashboard first. Turn off to open the app to anyone with the address.</small></span></label>
       <label class="check"><input type="checkbox" name="enabled"><span>Turned on</span></label>
@@ -83,6 +87,8 @@
         <label class="check" id="strip-row"><input type="checkbox" name="strip_prefix"><span>Remove the path before forwarding<small id="strip-hint"></small></span></label>
         <label class="check"><input type="checkbox" name="forward_headers"><span>Tell the app about the proxy<small>Sends X-Forwarded-* headers. Use it for your own apps that expect a proxy, not for SaaS tools.</small></span></label>
         <label class="check"><input type="checkbox" name="browser_fingerprint"><span>Look like a real browser<small>Uses a browser TLS and HTTP/2 fingerprint for outgoing requests. Helps with Cloudflare and bot checks. Keep this on for SaaS tools.</small></span></label>
+        <label class="check"><input type="checkbox" name="hide_favicon"><span>Use a generic favicon<small>Hides the app's own icon in the tab, history and bookmarks. Keeps the app from leaving its logo around.</small></span></label>
+        <label class="check"><input type="checkbox" name="stealth"><span>Stealth mode<small>Hides more traces: generic cookie names, clean response headers, Claude/Anthropic assets served through the proxy, hidden manifests/meta names and safe download filenames.</small></span></label>
         <label class="check"><input type="checkbox" name="insecure_tls"><span>Accept any certificate<small>For internal targets with a self-signed certificate. The connection can then be intercepted.</small></span></label>
       </details>
 
